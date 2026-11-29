@@ -1,0 +1,337 @@
+{
+  "name": "n8n-saas-license-seat-utilization-sprawl-auditor",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "node_sprawl_schedule_trigger",
+      "name": "Daily 07:00 UTC Seat Sprawl Audit",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1420,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "saas-seat-sprawl-auditor",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "node_sprawl_webhook_trigger",
+      "name": "On-Demand Seat Sprawl Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1420,
+        480
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "YOUR_WEBHOOK_HEADER_AUTH_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawInput = $input.first()?.json || {};\nconst body = rawInput.body && typeof rawInput.body === 'object' ? rawInput.body : {};\n\nlet env = {};\ntry {\n  env = $env || {};\n} catch (_e) {\n  throw new Error('Environment variable access is blocked in Code nodes (N8N_BLOCK_ENV_ACCESS_IN_NODE). Enable $env access to run this workflow.');\n}\n\nconst parseBool = (val, fallback) => {\n  if (val === undefined || val === null || String(val).trim() === '') return fallback;\n  if (typeof val === 'boolean') return val;\n  const s = String(val).trim().toLowerCase();\n  if (['true', '1', 'yes', 'y'].includes(s)) return true;\n  if (['false', '0', 'no', 'n'].includes(s)) return false;\n  return fallback;\n};\n\nconst parseNum = (val, fallback, minVal, maxVal) => {\n  if (val === undefined || val === null || String(val).trim() === '') return fallback;\n  const n = Number(val);\n  if (!Number.isFinite(n)) return fallback;\n  return Math.min(maxVal, Math.max(minVal, n));\n};\n\nconst isPlaceholder = (v) => !v || String(v).trim() === '' || String(v).trim().startsWith('YOUR_');\nconst pick = (bKey, eKey) => (body[bKey] !== undefined ? body[bKey] : env[eKey]);\n\n// SANDBOX_MODE defaults to true; webhook requests can only force sandbox ON, never OFF.\nconst sandboxMode = parseBool(env.SANDBOX_MODE, true) || parseBool(body.sandbox_mode, false);\nconst inactiveThresholdDays = parseNum(pick('inactive_threshold_days', 'INACTIVE_LICENSE_THRESHOLD_DAYS'), 30, 1, 365);\nconst renewalAlertDays = parseNum(pick('renewal_alert_days', 'RENEWAL_ALERT_WINDOW_DAYS'), 45, 1, 365);\nconst currency = String(env.BILLING_CURRENCY || 'USD').trim().toUpperCase();\n\nconst platforms = {\n  hubspot: {\n    enabled: parseBool(env.HUBSPOT_AUDIT_ENABLED, true),\n    token: String(env.HUBSPOT_ACCESS_TOKEN || '').trim(),\n    apiBase: String(env.HUBSPOT_API_BASE_URL || 'https://api.hubapi.com').trim().replace(/\\/+$/, ''),\n    seatCost: parseNum(env.HUBSPOT_SEAT_MONTHLY_COST, 90, 0, 100000),\n    renewalDate: String(env.HUBSPOT_RENEWAL_DATE || '').trim()\n  },\n  smartlead: {\n    enabled: parseBool(env.SMARTLEAD_AUDIT_ENABLED, false),\n    apiKey: String(env.SMARTLEAD_API_KEY || '').trim(),\n    apiBase: String(env.SMARTLEAD_API_BASE_URL || 'https://server.smartlead.ai/api/v1').trim().replace(/\\/+$/, ''),\n    seatCost: parseNum(env.SMARTLEAD_SEAT_MONTHLY_COST, 94, 0, 100000),\n    renewalDate: String(env.SMARTLEAD_RENEWAL_DATE || '').trim()\n  },\n  clay: {\n    enabled: parseBool(env.CLAY_AUDIT_ENABLED, false),\n    apiKey: String(env.CLAY_API_KEY || '').trim(),\n    apiBase: String(env.CLAY_API_BASE_URL || 'https://api.clay.com/v1').trim().replace(/\\/+$/, ''),\n    seatCost: parseNum(env.CLAY_SEAT_MONTHLY_COST, 149, 0, 100000),\n    renewalDate: String(env.CLAY_RENEWAL_DATE || '').trim()\n  },\n  slack: {\n    enabled: parseBool(env.SLACK_AUDIT_ENABLED, false),\n    botToken: String(env.SLACK_BOT_TOKEN || '').trim(),\n    apiBase: String(env.SLACK_API_BASE_URL || 'https://slack.com/api').trim().replace(/\\/+$/, ''),\n    seatCost: parseNum(env.SLACK_SEAT_MONTHLY_COST, 15, 0, 100000),\n    renewalDate: String(env.SLACK_RENEWAL_DATE || '').trim()\n  },\n  gong: {\n    enabled: parseBool(env.GONG_AUDIT_ENABLED, false),\n    accessKey: String(env.GONG_ACCESS_KEY || '').trim(),\n    apiBase: String(env.GONG_API_BASE_URL || 'https://api.gong.io').trim().replace(/\\/+$/, ''),\n    seatCost: parseNum(env.GONG_SEAT_MONTHLY_COST, 130, 0, 100000),\n    renewalDate: String(env.GONG_RENEWAL_DATE || '').trim()\n  }\n};\n\n// Optional synthetic/injected seat records for sandbox or CI verification without external calls\nconst fixtureRecords = Array.isArray(body.fixture_seat_records) ? body.fixture_seat_records : [];\n\nif (!sandboxMode && fixtureRecords.length === 0) {\n  if (platforms.hubspot.enabled && isPlaceholder(platforms.hubspot.token)) {\n    throw new Error('HUBSPOT_AUDIT_ENABLED is true in live mode, but HUBSPOT_ACCESS_TOKEN is missing.');\n  }\n  if (platforms.smartlead.enabled && isPlaceholder(platforms.smartlead.apiKey)) {\n    throw new Error('SMARTLEAD_AUDIT_ENABLED is true in live mode, but SMARTLEAD_API_KEY is missing.');\n  }\n  if (platforms.clay.enabled && isPlaceholder(platforms.clay.apiKey)) {\n    throw new Error('CLAY_AUDIT_ENABLED is true in live mode, but CLAY_API_KEY is missing.');\n  }\n  if (platforms.slack.enabled && isPlaceholder(platforms.slack.botToken)) {\n    throw new Error('SLACK_AUDIT_ENABLED is true in live mode, but SLACK_BOT_TOKEN is missing.');\n  }\n  if (platforms.gong.enabled && isPlaceholder(platforms.gong.accessKey)) {\n    throw new Error('GONG_AUDIT_ENABLED is true in live mode, but GONG_ACCESS_KEY is missing.');\n  }\n}\n\nconst slackDigestEnabled = parseBool(env.SLACK_DIGEST_ENABLED, false);\nconst slackWebhookUrl = String(env.SLACK_DIGEST_WEBHOOK_URL || '').trim();\nif (!sandboxMode && slackDigestEnabled && isPlaceholder(slackWebhookUrl)) {\n  throw new Error('SLACK_DIGEST_ENABLED is true in live mode, but SLACK_DIGEST_WEBHOOK_URL is missing.');\n}\n\nconst downgradeWebhookUrl = String(env.DOWNGRADE_REVIEW_WEBHOOK_URL || '').trim();\nif (!sandboxMode && !isPlaceholder(downgradeWebhookUrl) && !downgradeWebhookUrl.startsWith('https://')) {\n  throw new Error('DOWNGRADE_REVIEW_WEBHOOK_URL must use https:// when configured.');\n}\n\nconst nowMs = Date.now();\nconst rawRunId = String(body.run_id || `sprawl_${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`);\nconst runId = rawRunId.replace(/[^\\w.-]/g, '').slice(0, 64) || `sprawl_${nowMs}`;\n\nconst sanitizedPlatforms = Object.fromEntries(\n  Object.entries(platforms).map(([k, v]) => [\n    k,\n    {\n      enabled: v.enabled,\n      configured: !isPlaceholder(v.token || v.apiKey || v.botToken || v.accessKey),\n      api_base: v.apiBase,\n      seat_monthly_cost: v.seatCost,\n      renewal_date: v.renewalDate\n    }\n  ])\n);\n\nreturn [\n  {\n    json: {\n      run_id: runId,\n      generated_at: new Date(nowMs).toISOString(),\n      now_ms: nowMs,\n      sandbox_mode: sandboxMode,\n      mode_label: sandboxMode ? 'SANDBOX_MODE' : 'LIVE_AUDIT_MODE',\n      inactive_threshold_days: inactiveThresholdDays,\n      renewal_alert_days: renewalAlertDays,\n      billing_currency: currency,\n      platforms: sanitizedPlatforms,\n      fixture_seat_records: fixtureRecords,\n      has_downgrade_webhook: !isPlaceholder(downgradeWebhookUrl),\n      slack_digest_enabled: slackDigestEnabled,\n      should_post_slack: !sandboxMode && slackDigestEnabled && !isPlaceholder(slackWebhookUrl),\n      retry_max_attempts: parseNum(env.RETRY_MAX_ATTEMPTS, 3, 1, 8),\n      retry_base_delay_ms: parseNum(env.RETRY_BASE_DELAY_MS, 1500, 250, 15000)\n    }\n  }\n];\n"
+      },
+      "id": "node_sprawl_load_config",
+      "name": "Load & Validate Seat Sprawl Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1120,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Trigger & Multi-SaaS Policy Guardrails\nRuns daily at 07:00 UTC or via authenticated webhook. Configures HubSpot, Smartlead, Clay, Slack, and Gong seat costs, inactive threshold (default >30 days), renewal alert window, and `SANDBOX_MODE=true` default.",
+        "height": 210,
+        "width": 410,
+        "color": 4
+      },
+      "id": "sticky_sprawl_stage_1",
+      "name": "Sticky: Stage 1 - Trigger & Guardrails",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1220,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $input.first().json;\nconst env = $env || {};\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return {};\n  if (typeof raw === 'object') return raw;\n  try { return JSON.parse(String(raw)); } catch (_e) { return {}; }\n}\n\nasync function reqWithRetry(method, url, headers, payload, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ method, url, headers, body: payload, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const res = await fetch(url, {\n          method,\n          headers,\n          body: payload ? JSON.stringify(payload) : undefined\n        });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error('SaaS API request failed');\n}\n\nconst normalizedSeats = [];\nconst platformErrors = [];\n\n// Ingest explicit fixture records if supplied (useful for deterministic sandbox/CI testing)\nif (Array.isArray(cfg.fixture_seat_records) && cfg.fixture_seat_records.length > 0) {\n  for (const r of cfg.fixture_seat_records) {\n    normalizedSeats.push({\n      platform: String(r.platform || 'hubspot').trim().toLowerCase(),\n      user_email: String(r.user_email || r.email || '').trim().toLowerCase(),\n      user_name: String(r.user_name || r.name || '').trim(),\n      role: String(r.role || 'member').trim(),\n      license_active: r.license_active !== false,\n      last_active_at: r.last_active_at || null\n    });\n  }\n}\n\nconst pCfg = cfg.platforms || {};\nconst canLiveFetch = !cfg.sandbox_mode || cfg.fixture_seat_records.length === 0;\n\nif (canLiveFetch && pCfg.hubspot?.enabled && pCfg.hubspot?.configured) {\n  try {\n    const hsToken = String(env.HUBSPOT_ACCESS_TOKEN || '').trim();\n    const resp = await reqWithRetry(\n      'GET',\n      `${pCfg.hubspot.apiBase}/settings/v3/users?limit=100`,\n      { Authorization: `Bearer ${hsToken}`, Accept: 'application/json' },\n      undefined,\n      cfg.retry_max_attempts,\n      cfg.retry_base_delay_ms\n    );\n    for (const u of (Array.isArray(resp?.results) ? resp.results : [])) {\n      normalizedSeats.push({\n        platform: 'hubspot',\n        user_email: String(u.email || '').trim().toLowerCase(),\n        user_name: [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || String(u.email || ''),\n        role: String(u.roleId || (u.superAdmin ? 'super_admin' : 'standard')).trim(),\n        license_active: true,\n        last_active_at: u.lastLoginTimestamp || u.updatedAt || null\n      });\n    }\n  } catch (err) {\n    platformErrors.push(`HubSpot users fetch error: ${String(err?.message || err).slice(0, 220)}`);\n  }\n}\n\nif (canLiveFetch && pCfg.smartlead?.enabled && pCfg.smartlead?.configured) {\n  try {\n    const slKey = encodeURIComponent(String(env.SMARTLEAD_API_KEY || '').trim());\n    const resp = await reqWithRetry(\n      'GET',\n      `${pCfg.smartlead.apiBase}/users?api_key=${slKey}`,\n      { Accept: 'application/json' },\n      undefined,\n      cfg.retry_max_attempts,\n      cfg.retry_base_delay_ms\n    );\n    const users = Array.isArray(resp) ? resp : (Array.isArray(resp?.data) ? resp.data : []);\n    for (const u of users) {\n      normalizedSeats.push({\n        platform: 'smartlead',\n        user_email: String(u.email || u.user_email || '').trim().toLowerCase(),\n        user_name: String(u.name || u.full_name || u.email || '').trim(),\n        role: String(u.role || 'member').trim(),\n        license_active: u.is_active !== false,\n        last_active_at: u.last_login_at || u.last_active_at || null\n      });\n    }\n  } catch (err) {\n    platformErrors.push(`Smartlead users fetch error: ${String(err?.message || err).slice(0, 220)}`);\n  }\n}\n\nif (canLiveFetch && pCfg.clay?.enabled && pCfg.clay?.configured) {\n  try {\n    const clayKey = String(env.CLAY_API_KEY || '').trim();\n    const resp = await reqWithRetry(\n      'GET',\n      `${pCfg.clay.apiBase}/workspace/members`,\n      { Authorization: `Bearer ${clayKey}`, Accept: 'application/json' },\n      undefined,\n      cfg.retry_max_attempts,\n      cfg.retry_base_delay_ms\n    );\n    const members = Array.isArray(resp?.members) ? resp.members : (Array.isArray(resp?.data) ? resp.data : []);\n    for (const m of members) {\n      normalizedSeats.push({\n        platform: 'clay',\n        user_email: String(m.email || '').trim().toLowerCase(),\n        user_name: String(m.name || m.email || '').trim(),\n        role: String(m.role || 'member').trim(),\n        license_active: m.status !== 'deactivated',\n        last_active_at: m.lastActiveAt || m.last_seen_at || null\n      });\n    }\n  } catch (err) {\n    platformErrors.push(`Clay members fetch error: ${String(err?.message || err).slice(0, 220)}`);\n  }\n}\n\nif (canLiveFetch && pCfg.slack?.enabled && pCfg.slack?.configured) {\n  try {\n    const slkToken = String(env.SLACK_BOT_TOKEN || '').trim();\n    const resp = await reqWithRetry(\n      'GET',\n      `${pCfg.slack.apiBase}/users.list?limit=200`,\n      { Authorization: `Bearer ${slkToken}`, Accept: 'application/json' },\n      undefined,\n      cfg.retry_max_attempts,\n      cfg.retry_base_delay_ms\n    );\n    for (const m of (Array.isArray(resp?.members) ? resp.members : [])) {\n      if (m.is_bot || m.id === 'USLACKBOT' || m.deleted) continue;\n      normalizedSeats.push({\n        platform: 'slack',\n        user_email: String(m.profile?.email || '').trim().toLowerCase(),\n        user_name: String(m.real_name || m.name || '').trim(),\n        role: m.is_admin ? 'admin' : 'member',\n        license_active: !m.deleted,\n        last_active_at: m.updated ? Number(m.updated) * 1000 : null\n      });\n    }\n  } catch (err) {\n    platformErrors.push(`Slack users fetch error: ${String(err?.message || err).slice(0, 220)}`);\n  }\n}\n\nif (canLiveFetch && pCfg.gong?.enabled && pCfg.gong?.configured) {\n  try {\n    const gongKey = String(env.GONG_ACCESS_KEY || '').trim();\n    const resp = await reqWithRetry(\n      'GET',\n      `${pCfg.gong.apiBase}/v2/users`,\n      { Authorization: `Bearer ${gongKey}`, Accept: 'application/json' },\n      undefined,\n      cfg.retry_max_attempts,\n      cfg.retry_base_delay_ms\n    );\n    for (const u of (Array.isArray(resp?.users) ? resp.users : [])) {\n      normalizedSeats.push({\n        platform: 'gong',\n        user_email: String(u.emailAddress || u.email || '').trim().toLowerCase(),\n        user_name: [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || String(u.emailAddress || ''),\n        role: String(u.title || 'user').trim(),\n        license_active: u.active !== false,\n        last_active_at: u.lastLogin || u.lastActivity || null\n      });\n    }\n  } catch (err) {\n    platformErrors.push(`Gong users fetch error: ${String(err?.message || err).slice(0, 220)}`);\n  }\n}\n\nconst { fixture_seat_records, ...slimCfg } = cfg;\n\nreturn [\n  {\n    json: {\n      ...slimCfg,\n      normalized_seats: normalizedSeats,\n      platform_fetch_errors: platformErrors\n    }\n  }\n];\n"
+      },
+      "id": "node_sprawl_fetch_seats",
+      "name": "Fetch Seats & Logins Across SaaS Stack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -800,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $input.first().json;\n\nconst parseTs = (raw) => {\n  if (raw === undefined || raw === null || raw === '') return NaN;\n  const n = Number(raw);\n  if (Number.isFinite(n) && n > 0) return n;\n  return Date.parse(String(raw));\n};\n\nconst seats = Array.isArray(ctx.normalized_seats) ? ctx.normalized_seats : [];\nconst nowMs = Number(ctx.now_ms || Date.now());\nconst inactiveDaysThreshold = Number(ctx.inactive_threshold_days || 30);\nconst renewalAlertDays = Number(ctx.renewal_alert_days || 45);\nconst platformsCfg = ctx.platforms || {};\n\nconst evaluatedSeats = [];\nconst perPlatformStats = {};\n\nfor (const [pName, pMeta] of Object.entries(platformsCfg)) {\n  const renewalMs = parseTs(pMeta.renewal_date);\n  const daysUntilRenewal = Number.isFinite(renewalMs) ? Math.ceil((renewalMs - nowMs) / (24 * 3600 * 1000)) : null;\n  const renewalImminent = daysUntilRenewal !== null && daysUntilRenewal <= renewalAlertDays;\n\n  perPlatformStats[pName] = {\n    platform: pName,\n    enabled: Boolean(pMeta.enabled),\n    seat_monthly_cost: Number(pMeta.seat_monthly_cost || 0),\n    renewal_date: pMeta.renewal_date || null,\n    days_until_renewal: daysUntilRenewal,\n    renewal_alert_imminent: renewalImminent,\n    total_billed_seats: 0,\n    active_seats: 0,\n    inactive_over_threshold_seats: 0,\n    never_logged_in_seats: 0,\n    potential_monthly_savings: 0,\n    potential_annual_savings: 0\n  };\n}\n\nfor (const s of seats) {\n  const pName = String(s.platform || 'unknown').toLowerCase();\n  if (!perPlatformStats[pName]) {\n    perPlatformStats[pName] = {\n      platform: pName,\n      enabled: true,\n      seat_monthly_cost: 0,\n      renewal_date: null,\n      days_until_renewal: null,\n      renewal_alert_imminent: false,\n      total_billed_seats: 0,\n      active_seats: 0,\n      inactive_over_threshold_seats: 0,\n      never_logged_in_seats: 0,\n      potential_monthly_savings: 0,\n      potential_annual_savings: 0\n    };\n  }\n\n  const stat = perPlatformStats[pName];\n  const isActiveLicense = s.license_active !== false;\n  if (isActiveLicense) stat.total_billed_seats += 1;\n\n  const lastLoginMs = parseTs(s.last_active_at);\n  const hasLogin = Number.isFinite(lastLoginMs);\n  const daysSinceLogin = hasLogin ? Math.max(0, Math.floor((nowMs - lastLoginMs) / (24 * 3600 * 1000))) : null;\n  const isInactiveSprawl = isActiveLicense && (!hasLogin || daysSinceLogin > inactiveDaysThreshold);\n\n  if (isActiveLicense && !isInactiveSprawl) {\n    stat.active_seats += 1;\n  }\n  if (isInactiveSprawl) {\n    stat.inactive_over_threshold_seats += 1;\n    if (!hasLogin) stat.never_logged_in_seats += 1;\n    stat.potential_monthly_savings += stat.seat_monthly_cost;\n    stat.potential_annual_savings += stat.seat_monthly_cost * 12;\n  }\n\n  evaluatedSeats.push({\n    platform: pName,\n    user_email: String(s.user_email || ''),\n    user_name: String(s.user_name || ''),\n    role: String(s.role || 'member'),\n    license_active: isActiveLicense,\n    last_active_iso: hasLogin ? new Date(lastLoginMs).toISOString() : null,\n    days_since_login: daysSinceLogin,\n    inactive_threshold_days: inactiveDaysThreshold,\n    flag_for_downgrade: isInactiveSprawl,\n    downgrade_reason: !isActiveLicense\n      ? 'LICENSE_ALREADY_INACTIVE'\n      : !hasLogin\n        ? 'NO_LOGIN_RECORDED'\n        : daysSinceLogin > inactiveDaysThreshold\n          ? `INACTIVE_${daysSinceLogin}D_GT_${inactiveDaysThreshold}D`\n          : 'ACTIVE_WITHIN_WINDOW',\n    monthly_cost: stat.seat_monthly_cost,\n    renewal_alert_imminent: stat.renewal_alert_imminent,\n    days_until_renewal: stat.days_until_renewal\n  });\n}\n\nconst downgradeCandidates = evaluatedSeats.filter((x) => x.flag_for_downgrade && x.license_active);\nconst totalMonthlySavings = Object.values(perPlatformStats).reduce((acc, x) => acc + x.potential_monthly_savings, 0);\nconst totalAnnualSavings = Object.values(perPlatformStats).reduce((acc, x) => acc + x.potential_annual_savings, 0);\nconst totalBilledSeats = Object.values(perPlatformStats).reduce((acc, x) => acc + x.total_billed_seats, 0);\nconst totalInactiveSeats = Object.values(perPlatformStats).reduce((acc, x) => acc + x.inactive_over_threshold_seats, 0);\n\nconst { normalized_seats, ...slimCtx } = ctx;\n\nreturn [\n  {\n    json: {\n      ...slimCtx,\n      summary: {\n        currency: ctx.billing_currency,\n        total_billed_seats: totalBilledSeats,\n        total_inactive_over_threshold: totalInactiveSeats,\n        downgrade_candidates_count: downgradeCandidates.length,\n        potential_monthly_savings: Number(totalMonthlySavings.toFixed(2)),\n        potential_annual_savings: Number(totalAnnualSavings.toFixed(2))\n      },\n      platform_breakdown: perPlatformStats,\n      downgrade_candidates: downgradeCandidates,\n      evaluated_seats: evaluatedSeats\n    }\n  }\n];\n"
+      },
+      "id": "node_sprawl_audit_utilization",
+      "name": "Audit Seat Utilization & Flag >30d Inactive",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -480,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Utilization Audit & Sprawl Cost Calculator\nCompares each user's last login against `INACTIVE_LICENSE_THRESHOLD_DAYS` (default `30` days), flags inactive licenses for downgrade before renewal, and quantifies monthly and annual seat savings.",
+        "height": 210,
+        "width": 420,
+        "color": 5
+      },
+      "id": "sticky_sprawl_stage_2",
+      "name": "Sticky: Stage 2 - Sprawl Audit",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -760,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst env = $env || {};\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return {};\n  if (typeof raw === 'object') return raw;\n  try { return JSON.parse(String(raw)); } catch (_e) { return {}; }\n}\n\nasync function postWithRetry(url, payload, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ method: 'POST', url, headers, body: payload, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error('Webhook dispatch failed');\n}\n\nconst candidates = Array.isArray(data.downgrade_candidates) ? data.downgrade_candidates : [];\nconst sandbox = Boolean(data.sandbox_mode);\nconst downgradeWebhookUrl = String(env.DOWNGRADE_REVIEW_WEBHOOK_URL || '').trim();\n\nconst errors = [...(Array.isArray(data.platform_fetch_errors) ? data.platform_fetch_errors : [])];\nlet downgradeWebhookDispatched = false;\n\nif (!sandbox && data.has_downgrade_webhook && candidates.length > 0) {\n  try {\n    await postWithRetry(\n      downgradeWebhookUrl,\n      {\n        run_id: data.run_id,\n        generated_at: data.generated_at,\n        summary: data.summary,\n        platform_breakdown: data.platform_breakdown,\n        downgrade_candidates: candidates\n      },\n      data.retry_max_attempts,\n      data.retry_base_delay_ms\n    );\n    downgradeWebhookDispatched = true;\n  } catch (err) {\n    errors.push(`Downgrade review webhook failed: ${String(err?.message || err).slice(0, 240)}`);\n  }\n}\n\nconst imminentRenewals = Object.values(data.platform_breakdown || {}).filter((p) => p.renewal_alert_imminent);\nconst shouldNotifySlack = Boolean(data.should_post_slack) && (candidates.length > 0 || imminentRenewals.length > 0 || errors.length > 0);\n\nreturn [\n  {\n    json: {\n      run_id: data.run_id,\n      generated_at: data.generated_at,\n      sandbox_mode: sandbox,\n      mode: data.mode_label,\n      status: errors.length > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',\n      dry_run_only: sandbox,\n      downgrade_webhook_dispatched: downgradeWebhookDispatched,\n      imminent_renewals_count: imminentRenewals.length,\n      summary: data.summary,\n      platform_breakdown: data.platform_breakdown,\n      downgrade_candidates: candidates,\n      errors,\n      should_notify_slack: shouldNotifySlack\n    }\n  }\n];\n"
+      },
+      "id": "node_sprawl_dispatch_review",
+      "name": "Prepare Downgrade Review & Guarded Dispatch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond_sprawl_slack",
+              "leftValue": "={{ $json.should_notify_slack }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node_sprawl_if_slack",
+      "name": "Should Post Sprawl Audit Digest?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        100,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const report = $input.first().json;\nconst env = $env || {};\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst webhookUrl = String(env.SLACK_DIGEST_WEBHOOK_URL || '').trim();\n\nconst text = [\n  `*SaaS License Seat Sprawl Auditor* (${report.run_id})`,\n  `Status: *${report.status}* | Mode: *${report.mode}*`,\n  `Billed Seats: *${report.summary.total_billed_seats}* | Inactive (>Threshold): *${report.summary.downgrade_candidates_count}* | Est. Savings: *${report.summary.potential_monthly_savings} ${report.summary.currency}/mo* (*${report.summary.potential_annual_savings} ${report.summary.currency}/yr*)`\n].join('\\n').slice(0, 2900);\n\nif (httpRequest) {\n  await httpRequest({ method: 'POST', url: webhookUrl, headers: { 'Content-Type': 'application/json' }, body: { text }, json: true });\n} else if (typeof fetch === 'function') {\n  const res = await fetch(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });\n  if (!res.ok) throw new Error(`Slack webhook returned HTTP ${res.status}`);\n}\n\nreturn [{ json: { ...report, slack_posted: true } }];\n"
+      },
+      "id": "node_sprawl_post_slack",
+      "name": "Post Slack Sprawl Audit Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const report = $input.first().json;\nreturn [{ json: { ...report, slack_posted: false } }];\n"
+      },
+      "id": "node_sprawl_skip_slack",
+      "name": "Skip Slack Digest (Sandbox or No Alerts)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        460
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "node_sprawl_finalize",
+      "name": "Finalize Seat Sprawl Audit Report",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        660,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Downgrade Review Dispatch & Report Output\nNever auto-revokes or downgrades seats directly; produces a structured downgrade review queue, potential monthly/annual savings, and guarded Slack digest.",
+        "height": 210,
+        "width": 410,
+        "color": 6
+      },
+      "id": "sticky_sprawl_stage_3",
+      "name": "Sticky: Stage 3 - Review & Digest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        200,
+        20
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 07:00 UTC Seat Sprawl Audit": {
+      "main": [
+        [
+          {
+            "node": "Load & Validate Seat Sprawl Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On-Demand Seat Sprawl Webhook": {
+      "main": [
+        [
+          {
+            "node": "Load & Validate Seat Sprawl Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load & Validate Seat Sprawl Config": {
+      "main": [
+        [
+          {
+            "node": "Fetch Seats & Logins Across SaaS Stack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Seats & Logins Across SaaS Stack": {
+      "main": [
+        [
+          {
+            "node": "Audit Seat Utilization & Flag >30d Inactive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Seat Utilization & Flag >30d Inactive": {
+      "main": [
+        [
+          {
+            "node": "Prepare Downgrade Review & Guarded Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Downgrade Review & Guarded Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Should Post Sprawl Audit Digest?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Post Sprawl Audit Digest?": {
+      "main": [
+        [
+          {
+            "node": "Post Slack Sprawl Audit Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Slack Digest (Sandbox or No Alerts)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Slack Sprawl Audit Digest": {
+      "main": [
+        [
+          {
+            "node": "Finalize Seat Sprawl Audit Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Slack Digest (Sandbox or No Alerts)": {
+      "main": [
+        [
+          {
+            "node": "Finalize Seat Sprawl Audit Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "timezone": "UTC"
+  },
+  "pinData": {},
+  "tags": []
+}
