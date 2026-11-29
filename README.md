@@ -39,6 +39,8 @@ RevOps, Sales Ops, and GTM teams accumulate unused seats across HubSpot, Smartle
 
 ## Architecture & Node Breakdown
 
+![Workflow Overview](assets/workflow-overview.png)
+
 ### ASCII Execution Flow
 
 ```text
